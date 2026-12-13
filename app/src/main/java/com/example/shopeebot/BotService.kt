@@ -6,6 +6,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.accessibility.AccessibilityEvent
@@ -29,7 +31,7 @@ class BotService : AccessibilityService() {
             } catch (e: Exception) {
                 BotState.status = "Error: ${e.message}"
             }
-            handler.postDelayed(this, 150)
+            handler.postDelayed(this, if (BotState.tapArmed) 20L else 150L)
         }
     }
 
@@ -59,6 +61,10 @@ class BotService : AccessibilityService() {
         if (BotState.debugAt > 0 && System.currentTimeMillis() >= BotState.debugAt) {
             BotState.debugAt = 0
             BotState.debugResult = snapshot()
+        }
+        if (BotState.tapArmed) {
+            tapStep()
+            return
         }
         if (!BotState.armed) {
             resetRun()
@@ -159,12 +165,54 @@ class BotService : AccessibilityService() {
         BotState.status = "Di Shopee, tombol belum ketemu (${nodes.size} teks terbaca)"
     }
 
+    private fun tapStep() {
+        val now = System.currentTimeMillis()
+        if (now < BotState.tapAt) {
+            BotState.status = "Mode tap: menunggu ${(BotState.tapAt - now) / 1000} detik..."
+            return
+        }
+        if (BotState.tapLeft > 0 && now >= BotState.tapNext) {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            val x = dm.widthPixels * BotState.tapXPct / 100f
+            val y = dm.heightPixels * BotState.tapYPct / 100f
+            val p = Path().apply { moveTo(x, y) }
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, 50))
+                .build()
+            dispatchGesture(g, null, null)
+            BotState.tapLeft--
+            BotState.tapNext = now + 700
+            BotState.status = "Tap di (${x.toInt()}, ${y.toInt()}), sisa ${BotState.tapLeft}"
+        }
+        if (BotState.tapLeft <= 0) {
+            BotState.tapArmed = false
+            BotState.status = "Mode tap selesai. Cek layar Shopee."
+            vibrate()
+        }
+    }
+
     private fun snapshot(): String {
-        val root = rootInActiveWindow ?: return "Root kosong: layar tidak bisa dibaca"
+        val sb = StringBuilder()
+        val ws = windows
+        sb.append("Jumlah window: ${ws.size}\n")
+        for (w in ws) {
+            val r = w.root
+            var cnt = -1
+            if (r != null) {
+                val l = ArrayList<AccessibilityNodeInfo>()
+                collect(r, l)
+                cnt = l.size
+            }
+            sb.append("- type=${w.type} aktif=${w.isActive} paket=${r?.packageName} teks=$cnt\n")
+        }
+        val root = rootInActiveWindow ?: return sb.toString() + "Root aktif kosong: layar tidak bisa dibaca"
         val nodes = ArrayList<AccessibilityNodeInfo>()
         collect(root, nodes)
         val sample = nodes.take(20).joinToString(" | ") { label(it) }
-        return "Paket: ${root.packageName}\nTeks terbaca: ${nodes.size}\n$sample"
+        return sb.toString() + "Paket aktif: ${root.packageName}\nTeks terbaca: ${nodes.size}\n$sample"
     }
 
     private fun label(n: AccessibilityNodeInfo): String =
