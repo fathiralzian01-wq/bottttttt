@@ -23,11 +23,14 @@ class MainActivity : Activity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            statusView.text = if (!BotState.serviceRunning) {
+            val base = if (!BotState.serviceRunning) {
                 "Status: Accessibility belum aktif"
             } else {
                 "Status: ${BotState.status}"
             }
+            statusView.text = if (BotState.debugResult.isNotEmpty()) {
+                base + "\n\nHasil cek layar:\n" + BotState.debugResult
+            } else base
             handler.postDelayed(this, 500)
         }
     }
@@ -112,6 +115,14 @@ class MainActivity : Activity() {
             }
         }
 
+        val diag = Button(this).apply {
+            text = "CEK LAYAR (pindah ke Shopee dalam 5 detik)"
+            setOnClickListener {
+                BotState.debugResult = "Pindah ke Shopee sekarang, layar diambil dalam 5 detik..."
+                BotState.debugAt = System.currentTimeMillis() + 5000L
+            }
+        }
+
         statusView = TextView(this).apply { setPadding(0, pad, 0, 0) }
 
         root.addView(openSettings)
@@ -125,6 +136,7 @@ class MainActivity : Activity() {
         root.addView(variantEt)
         root.addView(start)
         root.addView(stop)
+        root.addView(diag)
         root.addView(statusView)
 
         setContentView(ScrollView(this).apply { addView(root) })
