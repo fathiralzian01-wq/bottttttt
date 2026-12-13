@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -20,6 +21,7 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var statusView: TextView
+    private lateinit var seqEt: EditText
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -113,6 +115,8 @@ class MainActivity : Activity() {
                 BotState.armed = false
                 BotState.tapArmed = false
                 BotState.tapLeft = 0
+                BotState.seqArmed = false
+                BotState.recordAt = 0L
                 BotState.status = "Dihentikan"
             }
         }
@@ -159,6 +163,55 @@ class MainActivity : Activity() {
             }
         }
 
+        seqEt = EditText(this).apply {
+            setText(BotState.seqText)
+            hint = "x%,y%,jeda_ms (satu baris = satu tap)"
+            minLines = 5
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val seqWaitEt = EditText(this).apply {
+            setText("1")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val recBtn = Button(this).apply {
+            text = "REKAM TITIK (mulai 8 detik lagi)"
+            setOnClickListener {
+                BotState.seqText = seqEt.text.toString()
+                BotState.recordAt = System.currentTimeMillis() + 8000L
+                BotState.status = "Rekam mulai 8 detik lagi"
+            }
+        }
+        val seqStart = Button(this).apply {
+            text = "MULAI URUTAN TAP (jam sale + delay)"
+            setOnClickListener {
+                try {
+                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
+                    armSeq(at, seqWaitEt.text.toString().toIntOrNull() ?: 1)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Urutan tap aktif. Buka layar awal di Shopee dan diamkan.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "Isian salah (jam / daftar titik)", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        val seqTest = Button(this).apply {
+            text = "TES URUTAN (mulai 5 detik lagi)"
+            setOnClickListener {
+                try {
+                    armSeq(
+                        System.currentTimeMillis() + 5000L,
+                        seqWaitEt.text.toString().toIntOrNull() ?: 1
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "Daftar titik salah", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         val diag = Button(this).apply {
             text = "CEK LAYAR (pindah ke Shopee dalam 5 detik)"
             setOnClickListener {
@@ -188,6 +241,13 @@ class MainActivity : Activity() {
         root.addView(tapCountEt)
         root.addView(tapStart)
         root.addView(tapTest)
+        root.addView(label("URUTAN TAP. Baris tap: x,y,jeda_ms. Baris pilih varian tersedia: P,jeda_ms,x1,y1,x2,y2,..."))
+        root.addView(seqEt)
+        root.addView(label("Langkah nomor berapa yang menunggu jam sale (1 = semua)"))
+        root.addView(seqWaitEt)
+        root.addView(recBtn)
+        root.addView(seqStart)
+        root.addView(seqTest)
         root.addView(diag)
         root.addView(statusView)
 
@@ -216,6 +276,39 @@ class MainActivity : Activity() {
         BotState.status = "Mode tap aktif"
     }
 
+    private fun armSeq(at: Long, waitIdx: Int) {
+        BotState.seqText = seqEt.text.toString()
+        val steps = ArrayList<TapStep>()
+        for (raw in BotState.seqText.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val p = line.split(",").map { it.trim() }
+            if (p[0].equals("P", ignoreCase = true)) {
+                val delay = p.getOrNull(1)?.toLongOrNull() ?: 700L
+                val pts = ArrayList<Pair<Float, Float>>()
+                var k = 2
+                while (k + 1 < p.size) {
+                    pts.add(Pair(p[k].toFloat(), p[k + 1].toFloat()))
+                    k += 2
+                }
+                if (pts.isEmpty()) throw IllegalArgumentException("grup kosong")
+                steps.add(TapStep(0f, 0f, delay, pts))
+                continue
+            }
+            steps.add(TapStep(p[0].toFloat(), p[1].toFloat(), p.getOrNull(2)?.toLongOrNull() ?: 700L))
+        }
+        if (steps.isEmpty()) throw IllegalArgumentException("kosong")
+        BotState.armed = false
+        BotState.tapArmed = false
+        BotState.seqSteps = steps
+        BotState.seqIndex = 0
+        BotState.seqNext = 0L
+        BotState.seqStartAt = at
+        BotState.seqWaitIdx = waitIdx.coerceAtLeast(1)
+        BotState.seqArmed = true
+        BotState.status = "Urutan tap aktif (${steps.size} langkah)"
+    }
+
     private fun openLink(url: String) {
         val base = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -232,10 +325,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (seqEt.text.toString() != BotState.seqText) seqEt.setText(BotState.seqText)
         handler.post(refresh)
     }
 
     override fun onPause() {
+        BotState.seqText = seqEt.text.toString()
         handler.removeCallbacks(refresh)
         super.onPause()
     }
