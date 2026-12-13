@@ -2,6 +2,7 @@ package com.example.shopeebot
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -56,6 +57,10 @@ class MainActivity : Activity() {
         val variantEt = EditText(this).apply {
             setText("Abu Misty, M")
         }
+        val linkEt = EditText(this).apply {
+            hint = "https://shopee.co.id/... atau https://shp.ee/..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
 
         val openSettings = Button(this).apply {
             text = "1. Aktifkan Accessibility (Shopee Bot)"
@@ -82,6 +87,8 @@ class MainActivity : Activity() {
                         .split(",").map { it.trim() }.filter { it.isNotEmpty() }
                     BotState.armed = true
                     BotState.status = "Siap, menunggu jam sale"
+                    val link = linkEt.text.toString().trim()
+                    if (link.isNotEmpty()) openLink(link)
                     Toast.makeText(
                         this@MainActivity,
                         "Bot aktif. Buka halaman produk di Shopee lalu diamkan.",
@@ -108,6 +115,8 @@ class MainActivity : Activity() {
         statusView = TextView(this).apply { setPadding(0, pad, 0, 0) }
 
         root.addView(openSettings)
+        root.addView(label("Link produk yang mau dibeli (dibuka otomatis saat MULAI)"))
+        root.addView(linkEt)
         root.addView(label("Jam flash sale (HH:mm:ss, waktu HP, hari ini)"))
         root.addView(timeEt)
         root.addView(label("Mulai menekan setelah jam sale (detik)"))
@@ -119,6 +128,20 @@ class MainActivity : Activity() {
         root.addView(statusView)
 
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun openLink(url: String) {
+        val base = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(Intent(base).setPackage("com.shopee.id"))
+        } catch (e: Exception) {
+            try {
+                startActivity(base)
+            } catch (e2: Exception) {
+                Toast.makeText(this, "Link tidak bisa dibuka", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onResume() {
