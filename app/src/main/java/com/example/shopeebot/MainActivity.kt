@@ -59,6 +59,14 @@ class MainActivity : Activity() {
             setText("5")
             inputType = InputType.TYPE_CLASS_NUMBER
         }
+        val refreshSecEt = EditText(this).apply {
+            setText("3")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val refreshMethodEt = EditText(this).apply {
+            setText("1")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
         val variantEt = EditText(this).apply {
             setText("Abu Misty, M")
         }
@@ -117,6 +125,7 @@ class MainActivity : Activity() {
                 BotState.tapLeft = 0
                 BotState.seqArmed = false
                 BotState.recordAt = 0L
+                BotState.refreshAt = 0L
                 BotState.status = "Dihentikan"
             }
         }
@@ -139,6 +148,12 @@ class MainActivity : Activity() {
                 try {
                     val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
                     armTap(at, tapXEt.text.toString(), tapYEt.text.toString(), tapCountEt.text.toString())
+                    setRefresh(
+                        parseStart(timeEt.text.toString(), "0"),
+                        refreshSecEt.text.toString(),
+                        refreshMethodEt.text.toString(),
+                        linkEt.text.toString()
+                    )
                     Toast.makeText(
                         this@MainActivity,
                         "Mode tap aktif. Buka halaman Checkout dan diamkan.",
@@ -188,6 +203,12 @@ class MainActivity : Activity() {
                 try {
                     val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
                     armSeq(at, seqWaitEt.text.toString().toIntOrNull() ?: 1)
+                    setRefresh(
+                        parseStart(timeEt.text.toString(), "0"),
+                        refreshSecEt.text.toString(),
+                        refreshMethodEt.text.toString(),
+                        linkEt.text.toString()
+                    )
                     Toast.makeText(
                         this@MainActivity,
                         "Urutan tap aktif. Buka layar awal di Shopee dan diamkan.",
@@ -229,6 +250,10 @@ class MainActivity : Activity() {
         root.addView(timeEt)
         root.addView(label("Mulai menekan setelah jam sale (detik)"))
         root.addView(offsetEt)
+        root.addView(label("Refresh otomatis X detik sebelum jam sale (0 = mati)"))
+        root.addView(refreshSecEt)
+        root.addView(label("Metode refresh: 1 = geser turun, 2 = buka ulang link"))
+        root.addView(refreshMethodEt)
         root.addView(label("Varian, pisahkan dengan koma (sesuai teks di pop-up)"))
         root.addView(variantEt)
         root.addView(start)
@@ -274,6 +299,18 @@ class MainActivity : Activity() {
         BotState.tapAt = at
         BotState.tapArmed = true
         BotState.status = "Mode tap aktif"
+    }
+
+    private fun setRefresh(saleAt: Long, secStr: String, methodStr: String, link: String) {
+        val sec = secStr.trim().toIntOrNull() ?: 0
+        val at = saleAt - sec * 1000L
+        if (sec > 0 && at > System.currentTimeMillis()) {
+            BotState.refreshAt = at
+            BotState.refreshMethod = if (methodStr.trim() == "2") 2 else 1
+            BotState.refreshLink = link.trim()
+        } else {
+            BotState.refreshAt = 0L
+        }
     }
 
     private fun armSeq(at: Long, waitIdx: Int) {
