@@ -1,5 +1,12 @@
 package com.example.shopeebot
 
+data class TapStep(
+    val x: Float,
+    val y: Float,
+    val delayMs: Long,
+    val group: List<Pair<Float, Float>> = emptyList()
+)
+
 object BotState {
     @Volatile var armed = false
     @Volatile var startAt = 0L
@@ -8,6 +15,14 @@ object BotState {
     @Volatile var serviceRunning = false
     @Volatile var status = "Siap"
     @Volatile var debugAt = 0L
+    @Volatile var seqText = ""
+    @Volatile var seqArmed = false
+    @Volatile var seqSteps: List<TapStep> = emptyList()
+    @Volatile var seqIndex = 0
+    @Volatile var seqNext = 0L
+    @Volatile var seqStartAt = 0L
+    @Volatile var seqWaitIdx = 1
+    @Volatile var recordAt = 0L
     @Volatile var tapArmed = false
     @Volatile var tapAt = 0L
     @Volatile var tapNext = 0L
