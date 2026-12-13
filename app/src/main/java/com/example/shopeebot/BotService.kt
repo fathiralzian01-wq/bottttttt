@@ -2,7 +2,9 @@ package com.example.shopeebot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.Color
 import android.os.Build
 import android.view.Display
@@ -84,6 +86,10 @@ class BotService : AccessibilityService() {
                 BotState.status = "Rekam mulai ${left / 1000} detik lagi, buka layar yang mau direkam"
             }
             return
+        }
+        if (BotState.refreshAt > 0 && System.currentTimeMillis() >= BotState.refreshAt) {
+            BotState.refreshAt = 0
+            doRefresh()
         }
         if (BotState.seqArmed) {
             seqStep()
@@ -190,6 +196,32 @@ class BotService : AccessibilityService() {
             }
         }
         BotState.status = "Di Shopee, tombol belum ketemu (${nodes.size} teks terbaca)"
+    }
+
+    private fun doRefresh() {
+        if (BotState.refreshMethod == 2 && BotState.refreshLink.isNotEmpty()) {
+            try {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(BotState.refreshLink))
+                    .setPackage("com.shopee.id")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                BotState.status = "Refresh: membuka ulang link produk"
+                return
+            } catch (e: Exception) {
+                // gagal, pakai geser turun
+            }
+        }
+        val dm = realMetrics()
+        val x = dm.widthPixels * 0.5f
+        val p = Path().apply {
+            moveTo(x, dm.heightPixels * 0.30f)
+            lineTo(x, dm.heightPixels * 0.70f)
+        }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 350))
+            .build()
+        dispatchGesture(g, null, null)
+        BotState.status = "Refresh: geser turun"
     }
 
     private fun realMetrics(): DisplayMetrics {
