@@ -2,7 +2,20 @@ package com.example.shopeebot
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
+import android.view.Display
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.Locale
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -31,7 +44,7 @@ class BotService : AccessibilityService() {
             } catch (e: Exception) {
                 BotState.status = "Error: ${e.message}"
             }
-            handler.postDelayed(this, if (BotState.tapArmed) 20L else 150L)
+            handler.postDelayed(this, if (BotState.tapArmed || BotState.seqArmed) 20L else 150L)
         }
     }
 
@@ -61,6 +74,20 @@ class BotService : AccessibilityService() {
         if (BotState.debugAt > 0 && System.currentTimeMillis() >= BotState.debugAt) {
             BotState.debugAt = 0
             BotState.debugResult = snapshot()
+        }
+        if (BotState.recordAt > 0) {
+            val left = BotState.recordAt - System.currentTimeMillis()
+            if (left <= 0) {
+                BotState.recordAt = 0
+                startRecording()
+            } else {
+                BotState.status = "Rekam mulai ${left / 1000} detik lagi, buka layar yang mau direkam"
+            }
+            return
+        }
+        if (BotState.seqArmed) {
+            seqStep()
+            return
         }
         if (BotState.tapArmed) {
             tapStep()
@@ -163,6 +190,305 @@ class BotService : AccessibilityService() {
             }
         }
         BotState.status = "Di Shopee, tombol belum ketemu (${nodes.size} teks terbaca)"
+    }
+
+    private fun realMetrics(): DisplayMetrics {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+        return dm
+    }
+
+    private fun tapPct(xPct: Float, yPct: Float) {
+        val dm = realMetrics()
+        val x = dm.widthPixels * xPct / 100f
+        val y = dm.heightPixels * yPct / 100f
+        val p = Path().apply { moveTo(x, y) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 50))
+            .build()
+        dispatchGesture(g, null, null)
+    }
+
+    private fun seqStep() {
+        val steps = BotState.seqSteps
+        val now = System.currentTimeMillis()
+        val i = BotState.seqIndex
+        if (i >= steps.size) {
+            BotState.seqArmed = false
+            BotState.status = "Urutan tap selesai. Cek layar Shopee."
+            vibrate()
+            return
+        }
+        val waits = (i + 1) >= BotState.seqWaitIdx
+        val earliest = if (waits) maxOf(BotState.seqNext, BotState.seqStartAt) else BotState.seqNext
+        if (now < earliest) {
+            if (waits && BotState.seqNext <= now) {
+                BotState.status = "Urutan tap: langkah ${i + 1} menunggu ${(earliest - now) / 1000} detik..."
+            }
+            return
+        }
+        val s = steps[i]
+        if (s.group.isNotEmpty()) {
+            groupStep(s, i, now)
+            return
+        }
+        tapPct(s.x, s.y)
+        BotState.seqNext = now + s.delayMs
+        BotState.seqIndex = i + 1
+        BotState.status = "Tap langkah ${i + 1} dari ${steps.size}"
+    }
+
+    private var shotPending = false
+    private var shotRetryAt = 0L
+
+    private fun groupStep(s: TapStep, i: Int, now: Long) {
+        if (Build.VERSION.SDK_INT < 30) {
+            BotState.seqArmed = false
+            BotState.status = "Pilih varian otomatis butuh Android 11 ke atas"
+            return
+        }
+        if (shotPending || now < shotRetryAt) return
+        shotPending = true
+        BotState.status = "Langkah ${i + 1}: cek varian yang tersedia..."
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    shotPending = false
+                    try {
+                        handleGroup(result, s, i)
+                    } catch (e: Exception) {
+                        shotRetryAt = System.currentTimeMillis() + 500
+                        BotState.status = "Error varian: ${e.message}"
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    shotPending = false
+                    shotRetryAt = System.currentTimeMillis() + 500
+                    BotState.status = "Screenshot gagal (kode $errorCode), mencoba lagi"
+                }
+            }
+        )
+    }
+
+    private fun handleGroup(result: AccessibilityService.ScreenshotResult, s: TapStep, i: Int) {
+        val hw = result.hardwareBuffer
+        val hwBmp = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+        val bmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+        hwBmp?.recycle()
+        hw.close()
+        if (bmp == null) {
+            shotRetryAt = System.currentTimeMillis() + 500
+            BotState.status = "Gagal membaca screenshot"
+            return
+        }
+        val w = bmp.width
+        val h = bmp.height
+        val hx = (w * 0.075f).toInt()
+        val hy = (h * 0.012f).toInt()
+        var chosen: Pair<Float, Float>? = null
+        var selected = false
+        val info = StringBuilder()
+        for (pt in s.group) {
+            val cx = (pt.first / 100f * w).toInt()
+            val cy = (pt.second / 100f * h).toInt()
+            var dark = 0
+            var red = 0
+            for (yy in (cy - hy).coerceAtLeast(0)..(cy + hy).coerceAtMost(h - 1)) {
+                for (xx in (cx - hx).coerceAtLeast(0)..(cx + hx).coerceAtMost(w - 1)) {
+                    val c = bmp.getPixel(xx, yy)
+                    val r = Color.red(c)
+                    val g = Color.green(c)
+                    val b = Color.blue(c)
+                    if (r > 180 && g < 60 && b < 70) {
+                        red++
+                    } else if (0.299f * r + 0.587f * g + 0.114f * b < 120f) {
+                        dark++
+                    }
+                }
+            }
+            info.append("[d$dark r$red]")
+            if (red >= 25) {
+                selected = true
+            } else if (dark >= 25 && chosen == null) {
+                chosen = pt
+            }
+        }
+        bmp.recycle()
+
+        if (!BotState.seqArmed || BotState.seqIndex != i) return
+        val now = System.currentTimeMillis()
+        val pick = chosen
+        if (selected) {
+            BotState.seqNext = now + s.delayMs
+            BotState.seqIndex = i + 1
+            BotState.status = "Langkah ${i + 1}: varian sudah terpilih, lewati $info"
+        } else if (pick != null) {
+            tapPct(pick.first, pick.second)
+            BotState.seqNext = now + s.delayMs
+            BotState.seqIndex = i + 1
+            BotState.status = "Langkah ${i + 1}: pilih varian tersedia $info"
+        } else {
+            BotState.seqArmed = false
+            BotState.status = "Semua varian di grup habis / tidak terbaca $info"
+            vibrate()
+        }
+    }
+
+    private var overlay: FrameLayout? = null
+    private val recorded = ArrayList<FloatArray>()
+
+    private fun closeOverlay() {
+        val o = overlay ?: return
+        try {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(o)
+        } catch (e: Exception) {
+        }
+        overlay = null
+    }
+
+    private fun startRecording() {
+        closeOverlay()
+        recorded.clear()
+        val dm = realMetrics()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        var inGroup = false
+        var count = 0
+        val groupPts = ArrayList<Float>()
+
+        val frame = FrameLayout(this)
+        frame.setBackgroundColor(Color.argb(40, 255, 0, 0))
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(220, 0, 0, 0))
+            setPadding(16, 16, 16, 16)
+        }
+        val hint = TextView(this).apply {
+            text = "REKAM: tap titik berurutan (tidak diteruskan ke Shopee). " +
+                "Untuk pilihan varian: tekan GRUP MULAI, tap SEMUA pilihan (misal semua warna, termasuk yang habis), " +
+                "tekan TUTUP GRUP. Lalu SELESAI."
+            setTextColor(Color.WHITE)
+            textSize = 12f
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val doneBtn = Button(this).apply { text = "SELESAI (0)" }
+        val groupBtn = Button(this).apply { text = "GRUP: MULAI" }
+        val cancelBtn = Button(this).apply { text = "BATAL" }
+        row.addView(doneBtn)
+        row.addView(groupBtn)
+        row.addView(cancelBtn)
+        topBar.addView(hint)
+        topBar.addView(row)
+        frame.addView(
+            topBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+        )
+
+        fun closeGroup() {
+            if (groupPts.size >= 2) {
+                val arr = FloatArray(groupPts.size + 1)
+                arr[0] = -1f
+                for (k in groupPts.indices) arr[k + 1] = groupPts[k]
+                recorded.add(arr)
+            }
+            groupPts.clear()
+            inGroup = false
+            groupBtn.text = "GRUP: MULAI"
+        }
+
+        frame.setOnTouchListener { v, ev ->
+            if (ev.action == MotionEvent.ACTION_UP) {
+                val rx = ev.rawX
+                val ry = ev.rawY
+                val xp = rx / dm.widthPixels * 100f
+                val yp = ry / dm.heightPixels * 100f
+                count++
+                if (inGroup) {
+                    groupPts.add(xp)
+                    groupPts.add(yp)
+                } else {
+                    recorded.add(floatArrayOf(xp, yp))
+                }
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val size = 80
+                val markerColor = if (inGroup) Color.argb(220, 0, 80, 220) else Color.argb(220, 220, 0, 0)
+                val marker = TextView(this).apply {
+                    text = "$count"
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(markerColor)
+                    }
+                }
+                val mlp = FrameLayout.LayoutParams(size, size).apply {
+                    leftMargin = (rx - loc[0] - size / 2).toInt()
+                    topMargin = (ry - loc[1] - size / 2).toInt()
+                }
+                (v as FrameLayout).addView(marker, mlp)
+                doneBtn.text = "SELESAI ($count)"
+            }
+            true
+        }
+
+        groupBtn.setOnClickListener {
+            if (!inGroup) {
+                inGroup = true
+                groupPts.clear()
+                groupBtn.text = "TUTUP GRUP"
+            } else {
+                closeGroup()
+            }
+        }
+
+        doneBtn.setOnClickListener {
+            if (inGroup) closeGroup()
+            val sb = StringBuilder(BotState.seqText)
+            if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append("\n")
+            for (pt in recorded) {
+                if (pt[0] < 0f) {
+                    sb.append("P,700")
+                    var k = 1
+                    while (k + 1 < pt.size) {
+                        sb.append(String.format(Locale.US, ",%.1f,%.1f", pt[k], pt[k + 1]))
+                        k += 2
+                    }
+                    sb.append("\n")
+                } else {
+                    sb.append(String.format(Locale.US, "%.1f,%.1f,700\n", pt[0], pt[1]))
+                }
+            }
+            BotState.seqText = sb.toString()
+            BotState.status = "Rekam selesai: ${recorded.size} baris ditambahkan"
+            closeOverlay()
+        }
+        cancelBtn.setOnClickListener {
+            BotState.status = "Rekam dibatalkan"
+            closeOverlay()
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        wm.addView(frame, lp)
+        overlay = frame
+        BotState.status = "Mode rekam aktif: tap titik-titiknya"
     }
 
     private fun tapStep() {
