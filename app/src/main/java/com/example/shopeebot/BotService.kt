@@ -56,6 +56,10 @@ class BotService : AccessibilityService() {
     }
 
     private fun step() {
+        if (BotState.debugAt > 0 && System.currentTimeMillis() >= BotState.debugAt) {
+            BotState.debugAt = 0
+            BotState.debugResult = snapshot()
+        }
         if (!BotState.armed) {
             resetRun()
             return
@@ -72,11 +76,23 @@ class BotService : AccessibilityService() {
         }
         if (now - lastClick < 300) return
 
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != "com.shopee.id") return
+        val root = rootInActiveWindow
+        if (root == null) {
+            BotState.status = "Tidak bisa membaca layar (root kosong)"
+            return
+        }
+        val pkg = root.packageName?.toString() ?: ""
+        if (!pkg.startsWith("com.shopee")) {
+            BotState.status = "Menunggu layar Shopee (sekarang: $pkg)"
+            return
+        }
 
         val nodes = ArrayList<AccessibilityNodeInfo>()
         collect(root, nodes)
+        if (nodes.isEmpty()) {
+            BotState.status = "Di Shopee, tapi tidak ada teks yang terbaca"
+            return
+        }
 
         // 1) Captcha: tunggu kamu geser manual
         if (isCaptcha(nodes)) {
@@ -140,6 +156,15 @@ class BotService : AccessibilityService() {
                 return
             }
         }
+        BotState.status = "Di Shopee, tombol belum ketemu (${nodes.size} teks terbaca)"
+    }
+
+    private fun snapshot(): String {
+        val root = rootInActiveWindow ?: return "Root kosong: layar tidak bisa dibaca"
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        collect(root, nodes)
+        val sample = nodes.take(20).joinToString(" | ") { label(it) }
+        return "Paket: ${root.packageName}\nTeks terbaca: ${nodes.size}\n$sample"
     }
 
     private fun label(n: AccessibilityNodeInfo): String =
