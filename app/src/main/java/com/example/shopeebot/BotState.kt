@@ -15,6 +15,9 @@ object BotState {
     @Volatile var serviceRunning = false
     @Volatile var status = "Siap"
     @Volatile var debugAt = 0L
+    @Volatile var refreshAt = 0L
+    @Volatile var refreshMethod = 1
+    @Volatile var refreshLink = ""
     @Volatile var seqText = ""
     @Volatile var seqArmed = false
     @Volatile var seqSteps: List<TapStep> = emptyList()
