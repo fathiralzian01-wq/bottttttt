@@ -111,7 +111,51 @@ class MainActivity : Activity() {
             text = "STOP"
             setOnClickListener {
                 BotState.armed = false
+                BotState.tapArmed = false
+                BotState.tapLeft = 0
                 BotState.status = "Dihentikan"
+            }
+        }
+
+        val tapXEt = EditText(this).apply {
+            setText("84")
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val tapYEt = EditText(this).apply {
+            setText("94.5")
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val tapCountEt = EditText(this).apply {
+            setText("1")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val tapStart = Button(this).apply {
+            text = "MODE TAP: tap di jam sale + delay"
+            setOnClickListener {
+                try {
+                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
+                    armTap(at, tapXEt.text.toString(), tapYEt.text.toString(), tapCountEt.text.toString())
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Mode tap aktif. Buka halaman Checkout dan diamkan.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "Isian salah (jam/posisi)", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        val tapTest = Button(this).apply {
+            text = "TES TAP (5 detik dari sekarang)"
+            setOnClickListener {
+                try {
+                    armTap(
+                        System.currentTimeMillis() + 5000L,
+                        tapXEt.text.toString(), tapYEt.text.toString(), tapCountEt.text.toString()
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "Isian posisi salah", Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -136,10 +180,40 @@ class MainActivity : Activity() {
         root.addView(variantEt)
         root.addView(start)
         root.addView(stop)
+        root.addView(label("MODE TAP - posisi tombol Buat Pesanan (% lebar layar)"))
+        root.addView(tapXEt)
+        root.addView(label("Posisi tombol (% tinggi layar)"))
+        root.addView(tapYEt)
+        root.addView(label("Jumlah tap (jeda 0,7 detik)"))
+        root.addView(tapCountEt)
+        root.addView(tapStart)
+        root.addView(tapTest)
         root.addView(diag)
         root.addView(statusView)
 
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun parseStart(time: String, offset: String): Long {
+        val parts = time.trim().split(":")
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, parts[0].toInt())
+            set(Calendar.MINUTE, parts[1].toInt())
+            set(Calendar.SECOND, parts.getOrElse(2) { "0" }.toInt())
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis + (offset.toIntOrNull() ?: 0) * 1000L
+    }
+
+    private fun armTap(at: Long, x: String, y: String, count: String) {
+        BotState.armed = false
+        BotState.tapXPct = x.toFloat()
+        BotState.tapYPct = y.toFloat()
+        BotState.tapLeft = (count.toIntOrNull() ?: 1).coerceIn(1, 10)
+        BotState.tapNext = 0L
+        BotState.tapAt = at
+        BotState.tapArmed = true
+        BotState.status = "Mode tap aktif"
     }
 
     private fun openLink(url: String) {
