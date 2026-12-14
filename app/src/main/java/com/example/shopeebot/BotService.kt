@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.graphics.Color
 import android.os.Build
@@ -73,12 +75,12 @@ class BotService : AccessibilityService() {
     }
 
     private fun step() {
-        if (BotState.debugAt > 0 && System.currentTimeMillis() >= BotState.debugAt) {
+        if (BotState.debugAt > 0 && BotState.nowMs() >= BotState.debugAt) {
             BotState.debugAt = 0
             BotState.debugResult = snapshot()
         }
         if (BotState.recordAt > 0) {
-            val left = BotState.recordAt - System.currentTimeMillis()
+            val left = BotState.recordAt - BotState.nowMs()
             if (left <= 0) {
                 BotState.recordAt = 0
                 startRecording()
@@ -87,9 +89,18 @@ class BotService : AccessibilityService() {
             }
             return
         }
-        if (BotState.refreshAt > 0 && System.currentTimeMillis() >= BotState.refreshAt) {
+        if (BotState.refreshAt > 0 && BotState.nowMs() >= BotState.refreshAt) {
             BotState.refreshAt = 0
             doRefresh()
+        }
+        if (BotState.preflightAt > 0 && BotState.nowMs() >= BotState.preflightAt) {
+            BotState.preflightAt = 0
+            BotState.status = "1 menit lagi: pastikan sudah login & Shopee terbuka di halaman yang benar"
+            vibrate()
+        }
+        if (BotState.preloadAt > 0 && BotState.nowMs() >= BotState.preloadAt) {
+            BotState.preloadAt = 0
+            openShopeeLink(BotState.preloadLink, "Pre-load: membuka halaman produk")
         }
         if (BotState.seqArmed) {
             seqStep()
@@ -103,7 +114,7 @@ class BotService : AccessibilityService() {
             resetRun()
             return
         }
-        val now = System.currentTimeMillis()
+        val now = BotState.nowMs()
         if (now < BotState.startAt) {
             BotState.status = "Menunggu ${(BotState.startAt - now) / 1000} detik..."
             return
@@ -245,7 +256,7 @@ class BotService : AccessibilityService() {
 
     private fun seqStep() {
         val steps = BotState.seqSteps
-        val now = System.currentTimeMillis()
+        val now = BotState.nowMs()
         val i = BotState.seqIndex
         if (i >= steps.size) {
             BotState.seqArmed = false
@@ -264,6 +275,14 @@ class BotService : AccessibilityService() {
         val s = steps[i]
         if (s.group.isNotEmpty()) {
             groupStep(s, i, now)
+            return
+        }
+        if (s.kind == 'W') {
+            waitStep(s, i, now)
+            return
+        }
+        if (s.kind == 'K') {
+            retryStep(s, i, now)
             return
         }
         tapPct(s.x, s.y)
@@ -293,14 +312,14 @@ class BotService : AccessibilityService() {
                     try {
                         handleGroup(result, s, i)
                     } catch (e: Exception) {
-                        shotRetryAt = System.currentTimeMillis() + 500
+                        shotRetryAt = BotState.nowMs() + 500
                         BotState.status = "Error varian: ${e.message}"
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
                     shotPending = false
-                    shotRetryAt = System.currentTimeMillis() + 500
+                    shotRetryAt = BotState.nowMs() + 500
                     BotState.status = "Screenshot gagal (kode $errorCode), mencoba lagi"
                 }
             }
@@ -314,7 +333,7 @@ class BotService : AccessibilityService() {
         hwBmp?.recycle()
         hw.close()
         if (bmp == null) {
-            shotRetryAt = System.currentTimeMillis() + 500
+            shotRetryAt = BotState.nowMs() + 500
             BotState.status = "Gagal membaca screenshot"
             return
         }
@@ -353,7 +372,7 @@ class BotService : AccessibilityService() {
         bmp.recycle()
 
         if (!BotState.seqArmed || BotState.seqIndex != i) return
-        val now = System.currentTimeMillis()
+        val now = BotState.nowMs()
         val pick = chosen
         if (selected) {
             BotState.seqNext = now + s.delayMs
@@ -368,6 +387,150 @@ class BotService : AccessibilityService() {
             BotState.seqArmed = false
             BotState.status = "Semua varian di grup habis / tidak terbaca $info"
             vibrate()
+        }
+    }
+
+    private fun openShopeeLink(link: String, msg: String): Boolean {
+        if (link.isEmpty()) return false
+        return try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+                .setPackage("com.shopee.id")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            BotState.status = msg
+            true
+        } catch (e: Exception) {
+            BotState.status = "Gagal membuka link dari service: ${e.message}"
+            false
+        }
+    }
+
+    private var stepIdx = -1
+    private var stepStartedAt = 0L
+    private var tries = 0
+    private var checkAt = 0L
+
+    private fun advance(i: Int, delayMs: Long) {
+        BotState.seqNext = BotState.nowMs() + delayMs
+        BotState.seqIndex = i + 1
+        stepIdx = -1
+    }
+
+    private fun shoot(onBitmap: (Bitmap) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            BotState.seqArmed = false
+            BotState.status = "Fitur ini butuh Android 11 ke atas"
+            return
+        }
+        val now = BotState.nowMs()
+        if (shotPending || now < shotRetryAt) return
+        shotPending = true
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    shotPending = false
+                    try {
+                        val hw = result.hardwareBuffer
+                        val hb = Bitmap.wrapHardwareBuffer(hw, result.colorSpace)
+                        val bmp = hb?.copy(Bitmap.Config.ARGB_8888, false)
+                        hb?.recycle()
+                        hw.close()
+                        if (bmp != null) {
+                            onBitmap(bmp)
+                            bmp.recycle()
+                        } else {
+                            shotRetryAt = BotState.nowMs() + 300
+                        }
+                    } catch (e: Exception) {
+                        shotRetryAt = BotState.nowMs() + 300
+                        BotState.status = "Error screenshot: ${e.message}"
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    shotPending = false
+                    shotRetryAt = BotState.nowMs() + 300
+                }
+            }
+        )
+    }
+
+    // Tombol dianggap "aktif" kalau area di sekitar titik dominan merah/oranye
+    private fun isActive(bmp: Bitmap, xPct: Float, yPct: Float): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        val cx = (xPct / 100f * w).toInt()
+        val cy = (yPct / 100f * h).toInt()
+        val hx = (w * 0.04f).toInt()
+        val hy = (h * 0.008f).toInt()
+        var total = 0
+        var hot = 0
+        for (yy in (cy - hy).coerceAtLeast(0)..(cy + hy).coerceAtMost(h - 1)) {
+            for (xx in (cx - hx).coerceAtLeast(0)..(cx + hx).coerceAtMost(w - 1)) {
+                val c = bmp.getPixel(xx, yy)
+                total++
+                if (Color.red(c) > 170 && Color.green(c) < 120 && Color.blue(c) < 120) hot++
+            }
+        }
+        return total > 0 && hot * 100 / total >= 35
+    }
+
+    // W: tunggu sampai tombol berwarna merah/oranye (aktif), lalu langsung tap
+    private fun waitStep(s: TapStep, i: Int, now: Long) {
+        if (stepIdx != i) {
+            stepIdx = i
+            stepStartedAt = now
+        }
+        if (now - stepStartedAt > s.param) {
+            tapPct(s.x, s.y)
+            advance(i, s.delayMs)
+            BotState.status = "Langkah ${i + 1}: waktu tunggu habis, tap saja"
+            return
+        }
+        BotState.status = "Langkah ${i + 1}: menunggu tombol aktif (warna merah)"
+        shoot { bmp ->
+            if (BotState.seqArmed && BotState.seqIndex == i && isActive(bmp, s.x, s.y)) {
+                tapPct(s.x, s.y)
+                advance(i, s.delayMs)
+                BotState.status = "Langkah ${i + 1}: tombol aktif, tap!"
+            }
+        }
+    }
+
+    // K: tap, lalu cek. Kalau tombol masih sama (belum berubah) ulangi, maksimal param kali
+    private fun retryStep(s: TapStep, i: Int, now: Long) {
+        if (stepIdx != i) {
+            stepIdx = i
+            tries = 0
+            checkAt = 0L
+        }
+        if (tries == 0) {
+            tapPct(s.x, s.y)
+            tries = 1
+            checkAt = now + s.delayMs
+            BotState.status = "Langkah ${i + 1}: tap ke-1"
+            return
+        }
+        if (now < checkAt) return
+        shoot { bmp ->
+            if (!BotState.seqArmed || BotState.seqIndex != i) return@shoot
+            val t = BotState.nowMs()
+            if (!isActive(bmp, s.x, s.y)) {
+                advance(i, 0L)
+                BotState.status = "Layar berubah setelah tap (captcha / verifikasi / pesanan berhasil?). CEK HP SEKARANG."
+                vibrate()
+            } else if (tries >= s.param) {
+                advance(i, 0L)
+                BotState.status = "Batas percobaan ($tries) tercapai, retry berhenti"
+                vibrate()
+            } else {
+                tapPct(s.x, s.y)
+                tries++
+                checkAt = t + s.delayMs
+                BotState.status = "Langkah ${i + 1}: retry ke-$tries"
+            }
         }
     }
 
@@ -389,8 +552,10 @@ class BotService : AccessibilityService() {
         val dm = realMetrics()
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         var inGroup = false
+        var mode = 0
         var count = 0
         val groupPts = ArrayList<Float>()
+        val modeNames = listOf("MODE: TAP BIASA", "MODE: TUNGGU TOMBOL AKTIF (W)", "MODE: TAP + RETRY (K)")
 
         val frame = FrameLayout(this)
         frame.setBackgroundColor(Color.argb(40, 255, 0, 0))
@@ -401,9 +566,9 @@ class BotService : AccessibilityService() {
             setPadding(16, 16, 16, 16)
         }
         val hint = TextView(this).apply {
-            text = "REKAM: tap titik berurutan (tidak diteruskan ke Shopee). " +
-                "Untuk pilihan varian: tekan GRUP MULAI, tap SEMUA pilihan (misal semua warna, termasuk yang habis), " +
-                "tekan TUTUP GRUP. Lalu SELESAI."
+            text = "REKAM: tap titik berurutan (tidak diteruskan ke Shopee).\n" +
+                "GRUP = pilih salah satu varian yang tersedia. " +
+                "W = tunggu tombol jadi merah lalu tap. K = tap, ulangi bila layar belum berubah (maks 3x)."
             setTextColor(Color.WHITE)
             textSize = 12f
         }
@@ -411,11 +576,13 @@ class BotService : AccessibilityService() {
         val doneBtn = Button(this).apply { text = "SELESAI (0)" }
         val groupBtn = Button(this).apply { text = "GRUP: MULAI" }
         val cancelBtn = Button(this).apply { text = "BATAL" }
+        val modeBtn = Button(this).apply { text = modeNames[0] }
         row.addView(doneBtn)
         row.addView(groupBtn)
         row.addView(cancelBtn)
         topBar.addView(hint)
         topBar.addView(row)
+        topBar.addView(modeBtn)
         frame.addView(
             topBar,
             FrameLayout.LayoutParams(
@@ -447,13 +614,25 @@ class BotService : AccessibilityService() {
                 if (inGroup) {
                     groupPts.add(xp)
                     groupPts.add(yp)
+                } else if (mode == 1) {
+                    recorded.add(floatArrayOf(-2f, xp, yp))
+                } else if (mode == 2) {
+                    recorded.add(floatArrayOf(-3f, xp, yp))
                 } else {
                     recorded.add(floatArrayOf(xp, yp))
                 }
                 val loc = IntArray(2)
                 v.getLocationOnScreen(loc)
                 val size = 80
-                val markerColor = if (inGroup) Color.argb(220, 0, 80, 220) else Color.argb(220, 220, 0, 0)
+                val markerColor = if (inGroup) {
+                    Color.argb(220, 0, 80, 220)
+                } else if (mode == 1) {
+                    Color.argb(220, 255, 140, 0)
+                } else if (mode == 2) {
+                    Color.argb(220, 140, 0, 200)
+                } else {
+                    Color.argb(220, 220, 0, 0)
+                }
                 val marker = TextView(this).apply {
                     text = "$count"
                     gravity = Gravity.CENTER
@@ -482,13 +661,17 @@ class BotService : AccessibilityService() {
                 closeGroup()
             }
         }
+        modeBtn.setOnClickListener {
+            mode = (mode + 1) % 3
+            modeBtn.text = modeNames[mode]
+        }
 
         doneBtn.setOnClickListener {
             if (inGroup) closeGroup()
             val sb = StringBuilder(BotState.seqText)
             if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append("\n")
             for (pt in recorded) {
-                if (pt[0] < 0f) {
+                if (pt[0] == -1f) {
                     sb.append("P,700")
                     var k = 1
                     while (k + 1 < pt.size) {
@@ -496,6 +679,10 @@ class BotService : AccessibilityService() {
                         k += 2
                     }
                     sb.append("\n")
+                } else if (pt[0] == -2f) {
+                    sb.append(String.format(Locale.US, "W,%.1f,%.1f,700,6000\n", pt[1], pt[2]))
+                } else if (pt[0] == -3f) {
+                    sb.append(String.format(Locale.US, "K,%.1f,%.1f,1000,3\n", pt[1], pt[2]))
                 } else {
                     sb.append(String.format(Locale.US, "%.1f,%.1f,700\n", pt[0], pt[1]))
                 }
@@ -524,7 +711,7 @@ class BotService : AccessibilityService() {
     }
 
     private fun tapStep() {
-        val now = System.currentTimeMillis()
+        val now = BotState.nowMs()
         if (now < BotState.tapAt) {
             BotState.status = "Mode tap: menunggu ${(BotState.tapAt - now) / 1000} detik..."
             return
@@ -615,7 +802,13 @@ class BotService : AccessibilityService() {
     }
 
     private fun vibrate() {
-        val v = getSystemService(VIBRATOR_SERVICE) as? Vibrator ?: return
-        v.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
+        val v = getSystemService(VIBRATOR_SERVICE) as? Vibrator
+        v?.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 800)
+            handler.postDelayed({ tg.release() }, 1200)
+        } catch (e: Exception) {
+        }
     }
 }
