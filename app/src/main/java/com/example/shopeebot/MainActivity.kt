@@ -22,6 +22,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var statusView: TextView
     private lateinit var seqEt: EditText
+    private lateinit var logView: TextView
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -33,11 +34,16 @@ class MainActivity : Activity() {
             statusView.text = if (BotState.debugResult.isNotEmpty()) {
                 base + "\n\nHasil cek layar:\n" + BotState.debugResult
             } else base
+            logView.text = "Offset jam: ${BotState.clockOffset} ms\nLog:\n" + BotState.logText(25)
             handler.postDelayed(this, 500)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        when (getSharedPreferences("cfg", MODE_PRIVATE).getInt("theme", 0)) {
+            1 -> setTheme(R.style.AppLight)
+            2 -> setTheme(R.style.AppDark)
+        }
         super.onCreate(savedInstanceState)
         val pad = (16 * resources.displayMetrics.density).toInt()
 
@@ -65,6 +71,14 @@ class MainActivity : Activity() {
         }
         val refreshMethodEt = EditText(this).apply {
             setText("1")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val leadEt = EditText(this).apply {
+            setText("200")
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val preloadEt = EditText(this).apply {
+            setText("2")
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         val variantEt = EditText(this).apply {
@@ -126,6 +140,8 @@ class MainActivity : Activity() {
                 BotState.seqArmed = false
                 BotState.recordAt = 0L
                 BotState.refreshAt = 0L
+                BotState.preloadAt = 0L
+                BotState.preflightAt = 0L
                 BotState.status = "Dihentikan"
             }
         }
@@ -146,12 +162,17 @@ class MainActivity : Activity() {
             text = "MODE TAP: tap di jam sale + delay"
             setOnClickListener {
                 try {
-                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
+                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString()) - leadMs(leadEt.text.toString())
                     armTap(at, tapXEt.text.toString(), tapYEt.text.toString(), tapCountEt.text.toString())
                     setRefresh(
                         parseStart(timeEt.text.toString(), "0"),
                         refreshSecEt.text.toString(),
                         refreshMethodEt.text.toString(),
+                        linkEt.text.toString()
+                    )
+                    scheduleExtras(
+                        parseStart(timeEt.text.toString(), "0"),
+                        preloadEt.text.toString(),
                         linkEt.text.toString()
                     )
                     Toast.makeText(
@@ -169,7 +190,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 try {
                     armTap(
-                        System.currentTimeMillis() + 5000L,
+                        BotState.nowMs() + 5000L,
                         tapXEt.text.toString(), tapYEt.text.toString(), tapCountEt.text.toString()
                     )
                 } catch (e: Exception) {
@@ -193,7 +214,7 @@ class MainActivity : Activity() {
             text = "REKAM TITIK (mulai 8 detik lagi)"
             setOnClickListener {
                 BotState.seqText = seqEt.text.toString()
-                BotState.recordAt = System.currentTimeMillis() + 8000L
+                BotState.recordAt = BotState.nowMs() + 8000L
                 BotState.status = "Rekam mulai 8 detik lagi"
             }
         }
@@ -201,12 +222,17 @@ class MainActivity : Activity() {
             text = "MULAI URUTAN TAP (jam sale + delay)"
             setOnClickListener {
                 try {
-                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString())
+                    val at = parseStart(timeEt.text.toString(), offsetEt.text.toString()) - leadMs(leadEt.text.toString())
                     armSeq(at, seqWaitEt.text.toString().toIntOrNull() ?: 1)
                     setRefresh(
                         parseStart(timeEt.text.toString(), "0"),
                         refreshSecEt.text.toString(),
                         refreshMethodEt.text.toString(),
+                        linkEt.text.toString()
+                    )
+                    scheduleExtras(
+                        parseStart(timeEt.text.toString(), "0"),
+                        preloadEt.text.toString(),
                         linkEt.text.toString()
                     )
                     Toast.makeText(
@@ -224,7 +250,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 try {
                     armSeq(
-                        System.currentTimeMillis() + 5000L,
+                        BotState.nowMs() + 5000L,
                         seqWaitEt.text.toString().toIntOrNull() ?: 1
                     )
                 } catch (e: Exception) {
@@ -233,15 +259,38 @@ class MainActivity : Activity() {
             }
         }
 
+        val syncBtn = Button(this).apply {
+            text = "SINKRON WAKTU SERVER"
+            setOnClickListener { syncTime() }
+        }
+        val copyBtn = Button(this).apply {
+            text = "SALIN LOG"
+            setOnClickListener { copyLog() }
+        }
+        val themeBtn = Button(this).apply {
+            val cur = this@MainActivity.getSharedPreferences("cfg", MODE_PRIVATE).getInt("theme", 0)
+            text = "TEMA: " + listOf("Otomatis (ikut sistem)", "Terang", "Gelap")[cur] + " (tekan untuk ganti)"
+            setOnClickListener {
+                val prefs = this@MainActivity.getSharedPreferences("cfg", MODE_PRIVATE)
+                prefs.edit().putInt("theme", (prefs.getInt("theme", 0) + 1) % 3).apply()
+                BotState.seqText = seqEt.text.toString()
+                this@MainActivity.recreate()
+            }
+        }
+
         val diag = Button(this).apply {
             text = "CEK LAYAR (pindah ke Shopee dalam 5 detik)"
             setOnClickListener {
                 BotState.debugResult = "Pindah ke Shopee sekarang, layar diambil dalam 5 detik..."
-                BotState.debugAt = System.currentTimeMillis() + 5000L
+                BotState.debugAt = BotState.nowMs() + 5000L
             }
         }
 
         statusView = TextView(this).apply { setPadding(0, pad, 0, 0) }
+        logView = TextView(this).apply {
+            textSize = 11f
+            setPadding(0, pad / 2, 0, pad)
+        }
 
         root.addView(openSettings)
         root.addView(label("Link produk yang mau dibeli (dibuka otomatis saat MULAI)"))
@@ -254,6 +303,10 @@ class MainActivity : Activity() {
         root.addView(refreshSecEt)
         root.addView(label("Metode refresh: 1 = geser turun, 2 = buka ulang link"))
         root.addView(refreshMethodEt)
+        root.addView(label("Lead: mulai menekan X ms lebih awal untuk kompensasi latensi (0-2000)"))
+        root.addView(leadEt)
+        root.addView(label("Pre-load: buka link produk X menit sebelum jam sale (0 = mati, butuh link)"))
+        root.addView(preloadEt)
         root.addView(label("Varian, pisahkan dengan koma (sesuai teks di pop-up)"))
         root.addView(variantEt)
         root.addView(start)
@@ -266,7 +319,7 @@ class MainActivity : Activity() {
         root.addView(tapCountEt)
         root.addView(tapStart)
         root.addView(tapTest)
-        root.addView(label("URUTAN TAP. Baris tap: x,y,jeda_ms. Baris pilih varian tersedia: P,jeda_ms,x1,y1,x2,y2,..."))
+        root.addView(label("URUTAN TAP. Tap: x,y,jeda_ms | Pilih varian tersedia: P,jeda,x1,y1,x2,y2.. | Tunggu tombol aktif lalu tap: W,x,y,jeda,maxTunggu_ms | Tap + retry: K,x,y,jeda,maxCoba(1-5)"))
         root.addView(seqEt)
         root.addView(label("Langkah nomor berapa yang menunggu jam sale (1 = semua)"))
         root.addView(seqWaitEt)
@@ -274,9 +327,14 @@ class MainActivity : Activity() {
         root.addView(seqStart)
         root.addView(seqTest)
         root.addView(diag)
+        root.addView(syncBtn)
+        root.addView(themeBtn)
+        root.addView(copyBtn)
         root.addView(statusView)
+        root.addView(logView)
 
         setContentView(ScrollView(this).apply { addView(root) })
+        syncTime()
     }
 
     private fun parseStart(time: String, offset: String): Long {
@@ -301,10 +359,45 @@ class MainActivity : Activity() {
         BotState.status = "Mode tap aktif"
     }
 
+    private fun leadMs(s: String): Long = (s.trim().toLongOrNull() ?: 0L).coerceIn(0L, 2000L)
+
+    private fun scheduleExtras(saleAt: Long, preloadMinStr: String, link: String) {
+        val now = BotState.nowMs()
+        BotState.preflightAt = if (saleAt - 60_000L > now) saleAt - 60_000L else 0L
+        BotState.preloadAt = 0L
+        val min = preloadMinStr.trim().toIntOrNull() ?: 0
+        val l = link.trim()
+        if (min > 0 && l.isNotEmpty()) {
+            BotState.preloadLink = l
+            val t = saleAt - min * 60_000L
+            if (t <= now) openLink(l) else BotState.preloadAt = t
+        }
+    }
+
+    private fun syncTime() {
+        BotState.status = "Sinkron waktu server..."
+        Thread {
+            val off = TimeSync.measureOffset()
+            if (off != null) {
+                BotState.clockOffset = off
+                val arah = if (off >= 0) "tertinggal" else "maju"
+                BotState.status = "Sinkron OK: jam HP $arah ${Math.abs(off)} ms dari server"
+            } else {
+                BotState.status = "Sinkron waktu gagal (cek internet)"
+            }
+        }.start()
+    }
+
+    private fun copyLog() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("log", BotState.logText(300)))
+        Toast.makeText(this, "Log disalin", Toast.LENGTH_SHORT).show()
+    }
+
     private fun setRefresh(saleAt: Long, secStr: String, methodStr: String, link: String) {
         val sec = secStr.trim().toIntOrNull() ?: 0
         val at = saleAt - sec * 1000L
-        if (sec > 0 && at > System.currentTimeMillis()) {
+        if (sec > 0 && at > BotState.nowMs()) {
             BotState.refreshAt = at
             BotState.refreshMethod = if (methodStr.trim() == "2") 2 else 1
             BotState.refreshLink = link.trim()
@@ -330,6 +423,28 @@ class MainActivity : Activity() {
                 }
                 if (pts.isEmpty()) throw IllegalArgumentException("grup kosong")
                 steps.add(TapStep(0f, 0f, delay, pts))
+                continue
+            }
+            if (p[0].equals("W", ignoreCase = true)) {
+                steps.add(
+                    TapStep(
+                        p[1].toFloat(), p[2].toFloat(),
+                        p.getOrNull(3)?.toLongOrNull() ?: 700L,
+                        kind = 'W',
+                        param = p.getOrNull(4)?.toLongOrNull() ?: 6000L
+                    )
+                )
+                continue
+            }
+            if (p[0].equals("K", ignoreCase = true)) {
+                steps.add(
+                    TapStep(
+                        p[1].toFloat(), p[2].toFloat(),
+                        p.getOrNull(3)?.toLongOrNull() ?: 1000L,
+                        kind = 'K',
+                        param = (p.getOrNull(4)?.toLongOrNull() ?: 3L).coerceIn(1L, 5L)
+                    )
+                )
                 continue
             }
             steps.add(TapStep(p[0].toFloat(), p[1].toFloat(), p.getOrNull(2)?.toLongOrNull() ?: 700L))
