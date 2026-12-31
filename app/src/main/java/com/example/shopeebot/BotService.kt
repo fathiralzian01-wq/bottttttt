@@ -33,9 +33,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 class BotService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val chosen = mutableSetOf<String>()
+    private val chosen = mutableSetOf<Int>()
     private var finalPressed = false
-    private var captchaShown = false
+    private var variantWaitSince = 0L
+    private var variantWarned = false
     private var lastClick = 0L
 
     private val entryButtons = listOf("Beli Dengan Voucher", "Beli Sekarang")
@@ -71,7 +72,8 @@ class BotService : AccessibilityService() {
     private fun resetRun() {
         chosen.clear()
         finalPressed = false
-        captchaShown = false
+        variantWaitSince = 0L
+        variantWarned = false
     }
 
     private fun step() {
@@ -144,18 +146,7 @@ class BotService : AccessibilityService() {
             return
         }
 
-        // 1) Captcha: tunggu kamu geser manual
-        if (isCaptcha(nodes)) {
-            if (!captchaShown) {
-                captchaShown = true
-                vibrate()
-            }
-            BotState.status = "CAPTCHA! Geser manual sekarang, bot menunggu..."
-            return
-        }
-        captchaShown = false
-
-        // 2) Halaman checkout
+        // 1) Halaman checkout
         val fin = find(nodes, finalButton)
         if (fin != null) {
             BotState.status = "Menekan Buat Pesanan"
@@ -165,38 +156,21 @@ class BotService : AccessibilityService() {
             return
         }
 
-        // 3) Tombol Buat Pesanan sudah hilang setelah ditekan = berhasil
+        // 2) Tombol Buat Pesanan sudah hilang setelah ditekan = berhasil
         if (finalPressed) {
             BotState.armed = false
-            BotState.status = "Selesai. Cek aplikasi Shopee untuk pembayaran."
+            BotState.status = "Tombol Buat Pesanan sudah hilang. Cek Shopee: pastikan pesanan masuk, lalu bayar."
             vibrate()
             return
         }
 
-        // 4) Pop-up varian (ada tulisan "Jumlah")
+        // 3) Pop-up varian (ada tulisan "Jumlah")
         if (find(nodes, "Jumlah", exact = true) != null) {
-            for (v in BotState.variants) {
-                if (v !in chosen) {
-                    chosen.add(v) // sekali saja, supaya tidak ter-unselect
-                    val node = find(nodes, v, exact = true)
-                    if (node != null) {
-                        BotState.status = "Pilih varian: $v"
-                        click(node)
-                        lastClick = now
-                        return
-                    }
-                }
-            }
-            val buy = find(nodes, "Beli Sekarang")
-            if (buy != null) {
-                BotState.status = "Menekan Beli Sekarang"
-                click(buy)
-                lastClick = now
-            }
+            pickVariant(nodes, now)
             return
         }
 
-        // 5) Halaman produk
+        // 4) Halaman produk
         for (label in entryButtons) {
             val node = find(nodes, label)
             if (node != null) {
@@ -207,6 +181,48 @@ class BotService : AccessibilityService() {
             }
         }
         BotState.status = "Di Shopee, tombol belum ketemu (${nodes.size} teks terbaca)"
+    }
+
+    // Tiap grup (mis. warna, ukuran) berisi pilihan urut prioritas.
+    // Beli Sekarang baru ditekan setelah semua grup terpilih.
+    private fun pickVariant(nodes: List<AccessibilityNodeInfo>, now: Long) {
+        for ((i, options) in BotState.variants.withIndex()) {
+            if (i in chosen) continue
+            for (name in options) {
+                val node = find(nodes, name, exact = true) ?: continue
+                val target = clickable(node) ?: node
+                if (!node.isEnabled || !target.isEnabled) continue // habis
+                chosen.add(i)
+                variantWaitSince = 0L
+                variantWarned = false
+                // sudah terpilih: jangan ditekan lagi supaya tidak batal
+                if (node.isSelected || node.isChecked || target.isSelected || target.isChecked) {
+                    BotState.status = "Varian sudah terpilih: $name"
+                } else {
+                    BotState.status = "Pilih varian: $name"
+                    click(node)
+                    lastClick = now
+                }
+                return
+            }
+            if (variantWaitSince == 0L) variantWaitSince = now
+            if (now - variantWaitSince < 3000L) {
+                BotState.status = "Mencari varian: ${options.joinToString(" / ")}"
+            } else {
+                BotState.status = "Varian habis / tidak ketemu: ${options.joinToString(" / ")}. Pilih manual!"
+                if (!variantWarned) {
+                    variantWarned = true
+                    vibrate()
+                }
+            }
+            return
+        }
+        val buy = find(nodes, "Beli Sekarang")
+        if (buy != null) {
+            BotState.status = "Menekan Beli Sekarang"
+            click(buy)
+            lastClick = now
+        }
     }
 
     private fun doRefresh() {
@@ -519,7 +535,7 @@ class BotService : AccessibilityService() {
             val t = BotState.nowMs()
             if (!isActive(bmp, s.x, s.y)) {
                 advance(i, 0L)
-                BotState.status = "Layar berubah setelah tap (captcha / verifikasi / pesanan berhasil?). CEK HP SEKARANG."
+                BotState.status = "Layar berubah setelah tap (verifikasi / pesanan berhasil?). CEK HP SEKARANG."
                 vibrate()
             } else if (tries >= s.param) {
                 advance(i, 0L)
@@ -781,15 +797,14 @@ class BotService : AccessibilityService() {
         }
     }
 
-    private fun isCaptcha(nodes: List<AccessibilityNodeInfo>): Boolean =
-        nodes.any {
-            val l = label(it)
-            l == "verifikasi" || l.startsWith("geser untuk") || l.startsWith("slide to")
-        }
-
-    private fun click(n: AccessibilityNodeInfo) {
+    private fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var c: AccessibilityNodeInfo? = n
         while (c != null && !c.isClickable) c = c.parent
+        return c
+    }
+
+    private fun click(n: AccessibilityNodeInfo) {
+        val c = clickable(n)
         if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
 
         val r = Rect()
