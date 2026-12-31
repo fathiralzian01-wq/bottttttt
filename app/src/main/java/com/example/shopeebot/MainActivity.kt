@@ -23,6 +23,20 @@ class MainActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var seqEt: EditText
     private lateinit var logView: TextView
+    private lateinit var linkEt: EditText
+    private lateinit var variant1Et: EditText
+    private lateinit var variant2Et: EditText
+
+    // Teks "bagikan" dari Shopee berisi kalimat + link, ambil link-nya saja
+    private fun extractLink(text: String): String =
+        Regex("""https?://\S+""").find(text)?.value ?: ""
+
+    private fun productLink(): String = extractLink(linkEt.text.toString())
+
+    private fun variantGroups(): List<List<String>> =
+        listOf(variant1Et, variant2Et)
+            .map { et -> et.text.toString().split("/").map { it.trim() }.filter { it.isNotEmpty() } }
+            .filter { it.isNotEmpty() }
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -81,12 +95,70 @@ class MainActivity : Activity() {
             setText("2")
             inputType = InputType.TYPE_CLASS_NUMBER
         }
-        val variantEt = EditText(this).apply {
-            setText("Abu Misty, M")
+        val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
+        variant1Et = EditText(this).apply {
+            setText(prefs.getString("v1", ""))
+            hint = "mis. Abu Misty / Hitam"
         }
-        val linkEt = EditText(this).apply {
-            hint = "https://shopee.co.id/... atau https://shp.ee/..."
+        variant2Et = EditText(this).apply {
+            setText(prefs.getString("v2", ""))
+            hint = "mis. M / L"
+        }
+        linkEt = EditText(this).apply {
+            setText(prefs.getString("link", ""))
+            hint = "Tempel link produk Shopee di sini"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val pasteBtn = Button(this).apply {
+            text = "TEMPEL LINK"
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString() ?: ""
+                val link = extractLink(clip)
+                if (link.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Tidak ada link di clipboard", Toast.LENGTH_SHORT).show()
+                } else {
+                    linkEt.setText(link)
+                }
+            }
+        }
+        val openBtn = Button(this).apply {
+            text = "CEK PRODUK"
+            setOnClickListener {
+                val link = productLink()
+                if (link.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Isi link produk dulu", Toast.LENGTH_SHORT).show()
+                } else {
+                    openLink(link)
+                }
+            }
+        }
+        val linkButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val half = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            addView(pasteBtn, half)
+            addView(openBtn, LinearLayout.LayoutParams(half))
+        }
+        val productCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = pad.toFloat()
+                setStroke(pad / 8, 0xFFEE4D2D.toInt())
+            }
+            addView(TextView(this@MainActivity).apply {
+                text = "PILIH PRODUK"
+                textSize = 18f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            })
+            addView(label("Link produk (dibuka otomatis saat MULAI)"))
+            addView(linkEt)
+            addView(linkButtons)
+            addView(label("Varian 1, mis. warna (kosongkan jika tidak ada)"))
+            addView(variant1Et)
+            addView(label("Varian 2, mis. ukuran (kosongkan jika tidak ada)"))
+            addView(variant2Et)
+            addView(label("Tulis persis seperti di Shopee. Pakai / untuk cadangan, urut dari yang paling diinginkan."))
         }
 
         val openSettings = Button(this).apply {
@@ -110,11 +182,10 @@ class MainActivity : Activity() {
                     val offset = offsetEt.text.toString().toIntOrNull() ?: 0
                     BotState.startAt = cal.timeInMillis + offset * 1000L
                     BotState.stopAt = BotState.startAt + 180_000L
-                    BotState.variants = variantEt.text.toString()
-                        .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    BotState.variants = variantGroups()
                     BotState.armed = true
                     BotState.status = "Siap, menunggu jam sale"
-                    val link = linkEt.text.toString().trim()
+                    val link = productLink()
                     if (link.isNotEmpty()) openLink(link)
                     Toast.makeText(
                         this@MainActivity,
@@ -168,12 +239,12 @@ class MainActivity : Activity() {
                         parseStart(timeEt.text.toString(), "0"),
                         refreshSecEt.text.toString(),
                         refreshMethodEt.text.toString(),
-                        linkEt.text.toString()
+                        productLink()
                     )
                     scheduleExtras(
                         parseStart(timeEt.text.toString(), "0"),
                         preloadEt.text.toString(),
-                        linkEt.text.toString()
+                        productLink()
                     )
                     Toast.makeText(
                         this@MainActivity,
@@ -228,12 +299,12 @@ class MainActivity : Activity() {
                         parseStart(timeEt.text.toString(), "0"),
                         refreshSecEt.text.toString(),
                         refreshMethodEt.text.toString(),
-                        linkEt.text.toString()
+                        productLink()
                     )
                     scheduleExtras(
                         parseStart(timeEt.text.toString(), "0"),
                         preloadEt.text.toString(),
-                        linkEt.text.toString()
+                        productLink()
                     )
                     Toast.makeText(
                         this@MainActivity,
@@ -293,8 +364,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(openSettings)
-        root.addView(label("Link produk yang mau dibeli (dibuka otomatis saat MULAI)"))
-        root.addView(linkEt)
+        root.addView(productCard)
         root.addView(label("Jam flash sale (HH:mm:ss, waktu HP, hari ini)"))
         root.addView(timeEt)
         root.addView(label("Mulai menekan setelah jam sale (detik)"))
@@ -307,8 +377,6 @@ class MainActivity : Activity() {
         root.addView(leadEt)
         root.addView(label("Pre-load: buka link produk X menit sebelum jam sale (0 = mati, butuh link)"))
         root.addView(preloadEt)
-        root.addView(label("Varian, pisahkan dengan koma (sesuai teks di pop-up)"))
-        root.addView(variantEt)
         root.addView(start)
         root.addView(stop)
         root.addView(label("MODE TAP - posisi tombol Buat Pesanan (% lebar layar)"))
@@ -483,6 +551,11 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         BotState.seqText = seqEt.text.toString()
+        getSharedPreferences("cfg", MODE_PRIVATE).edit()
+            .putString("link", linkEt.text.toString())
+            .putString("v1", variant1Et.text.toString())
+            .putString("v2", variant2Et.text.toString())
+            .apply()
         handler.removeCallbacks(refresh)
         super.onPause()
     }
