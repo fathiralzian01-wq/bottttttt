@@ -187,10 +187,6 @@ class BotService : AccessibilityService() {
     // Status dibaca dari warna tulisan: merah = terpilih, gelap = tersedia, abu-abu = habis
     private fun pickVariant(nodes: List<AccessibilityNodeInfo>, now: Long) {
         val groups = BotState.variants
-        if (groups.isEmpty()) {
-            pressBuy(nodes)
-            return
-        }
         if (Build.VERSION.SDK_INT < 30) {
             BotState.status = "Pilih varian otomatis butuh Android 11 ke atas"
             return
@@ -205,8 +201,50 @@ class BotService : AccessibilityService() {
             }
         }
         shoot { bmp ->
-            if (BotState.armed) decide(bmp, nodes, found)
+            // kolom varian kosong = kenali sendiri pilihan di popup
+            if (BotState.armed) decide(bmp, nodes, if (groups.isEmpty()) detectGroups(bmp, nodes) else found)
         }
+    }
+
+    // Judul grup = tulisan gelap di latar putih. Pilihan = latar abu muda, atau tulisan merah.
+    private fun detectGroups(bmp: Bitmap, nodes: List<AccessibilityNodeInfo>): List<List<Option>> {
+        val limit = Rect()
+        (find(nodes, "Jumlah", exact = true) ?: return emptyList()).getBoundsInScreen(limit)
+        val items = nodes.map { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            Option(label(node), node, r)
+        }.filter {
+            it.bounds.width() > 0 && it.bounds.height() > 0 &&
+                it.bounds.height() < bmp.height * 0.08f && it.bounds.bottom <= limit.top
+        }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+
+        val groups = ArrayList<ArrayList<Option>>()
+        var current: ArrayList<Option>? = null
+        for (item in items) {
+            val state = colorState(bmp, item.bounds)
+            val (gray, white) = background(bmp, item.bounds)
+            if (gray > white || (state == 2 && white > 0)) {
+                current?.add(item)
+            } else if (state == 1 && white > gray) {
+                current = ArrayList<Option>().also { groups.add(it) }
+            }
+        }
+        return groups.filter { it.isNotEmpty() }
+    }
+
+    // jumlah piksel latar (abu muda, putih)
+    private fun background(bmp: Bitmap, r: Rect): Pair<Int, Int> {
+        var gray = 0
+        var white = 0
+        for (y in r.top.coerceAtLeast(0) until r.bottom.coerceAtMost(bmp.height)) {
+            for (x in r.left.coerceAtLeast(0) until r.right.coerceAtMost(bmp.width)) {
+                val c = bmp.getPixel(x, y)
+                val low = minOf(Color.red(c), Color.green(c), Color.blue(c))
+                if (low >= 253) white++ else if (low >= 238) gray++
+            }
+        }
+        return Pair(gray, white)
     }
 
     private fun decide(bmp: Bitmap, nodes: List<AccessibilityNodeInfo>, found: List<List<Option>>) {
