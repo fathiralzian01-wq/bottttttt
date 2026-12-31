@@ -33,9 +33,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 class BotService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val chosen = mutableSetOf<Int>()
+    private val excluded = mutableSetOf<String>() // "grup:nama" yang kombinasinya habis
     private var finalPressed = false
-    private var variantWaitSince = 0L
     private var variantWarned = false
     private var lastClick = 0L
 
@@ -70,9 +69,8 @@ class BotService : AccessibilityService() {
     }
 
     private fun resetRun() {
-        chosen.clear()
+        excluded.clear()
         finalPressed = false
-        variantWaitSince = 0L
         variantWarned = false
     }
 
@@ -184,45 +182,101 @@ class BotService : AccessibilityService() {
     }
 
     // Tiap grup (mis. warna, ukuran) berisi pilihan urut prioritas.
-    // Beli Sekarang baru ditekan setelah semua grup terpilih.
+    private class Option(val name: String, val node: AccessibilityNodeInfo, val bounds: Rect)
+
+    // Status dibaca dari warna tulisan: merah = terpilih, gelap = tersedia, abu-abu = habis
     private fun pickVariant(nodes: List<AccessibilityNodeInfo>, now: Long) {
-        for ((i, options) in BotState.variants.withIndex()) {
-            if (i in chosen) continue
-            for (name in options) {
-                val node = find(nodes, name, exact = true) ?: continue
-                val target = clickable(node) ?: node
-                if (!node.isEnabled || !target.isEnabled) continue // habis
-                chosen.add(i)
-                variantWaitSince = 0L
-                variantWarned = false
-                // sudah terpilih: jangan ditekan lagi supaya tidak batal
-                if (node.isSelected || node.isChecked || target.isSelected || target.isChecked) {
-                    BotState.status = "Varian sudah terpilih: $name"
-                } else {
-                    BotState.status = "Pilih varian: $name"
-                    click(node)
-                    lastClick = now
+        val groups = BotState.variants
+        if (groups.isEmpty()) {
+            pressBuy(nodes)
+            return
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            BotState.status = "Pilih varian otomatis butuh Android 11 ke atas"
+            return
+        }
+        val found = groups.map { names ->
+            names.mapNotNull { name ->
+                find(nodes, name, exact = true)?.let { node ->
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    Option(name, node, r)
                 }
+            }
+        }
+        shoot { bmp ->
+            if (BotState.armed) decide(bmp, nodes, found)
+        }
+    }
+
+    private fun decide(bmp: Bitmap, nodes: List<AccessibilityNodeInfo>, found: List<List<Option>>) {
+        var previous: String? = null // pilihan di grup sebelumnya
+        for ((i, options) in found.withIndex()) {
+            if (options.isEmpty()) {
+                warn("Varian tidak terlihat di layar: ${BotState.variants[i].joinToString(" / ")}")
                 return
             }
-            if (variantWaitSince == 0L) variantWaitSince = now
-            if (now - variantWaitSince < 3000L) {
-                BotState.status = "Mencari varian: ${options.joinToString(" / ")}"
+            val states = options.map { it to colorState(bmp, it.bounds) }
+            val usable = states.filter { "$i:${it.first.name}" !in excluded }
+            val selected = usable.firstOrNull { it.second == 2 }
+            if (selected != null) {
+                previous = "${i}:${selected.first.name}"
+                continue
+            }
+            val pick = usable.firstOrNull { it.second == 1 }
+            if (pick != null) {
+                BotState.status = "Pilih varian: ${pick.first.name}"
+                click(pick.first.node)
+                lastClick = BotState.nowMs() + 100 // beri waktu layar berubah
+                variantWarned = false
+                return
+            }
+            // grup ini habis untuk pilihan sebelumnya: ganti pilihan sebelumnya
+            val back = previous
+            if (back != null) {
+                excluded.add(back)
+                excluded.removeAll { it.startsWith("$i:") }
+                BotState.status = "Kombinasi habis, coba pilihan lain"
             } else {
-                BotState.status = "Varian habis / tidak ketemu: ${options.joinToString(" / ")}. Pilih manual!"
-                if (!variantWarned) {
-                    variantWarned = true
-                    vibrate()
-                }
+                excluded.clear() // ulang dari awal, siapa tahu stok baru dibuka
+                warn("Semua varian masih habis, terus dicek...")
+                lastClick = BotState.nowMs() + 200
             }
             return
         }
-        val buy = find(nodes, "Beli Sekarang")
-        if (buy != null) {
-            BotState.status = "Menekan Beli Sekarang"
-            click(buy)
-            lastClick = now
+        pressBuy(nodes)
+    }
+
+    // 2 = terpilih (merah), 1 = tersedia (gelap), 0 = habis (abu-abu)
+    private fun colorState(bmp: Bitmap, r: Rect): Int {
+        var red = 0
+        var dark = 0
+        for (y in r.top.coerceAtLeast(0) until r.bottom.coerceAtMost(bmp.height)) {
+            for (x in r.left.coerceAtLeast(0) until r.right.coerceAtMost(bmp.width)) {
+                val c = bmp.getPixel(x, y)
+                val cr = Color.red(c)
+                val cg = Color.green(c)
+                val cb = Color.blue(c)
+                if (cr > 170 && cg < 70 && cb < 80) red++
+                else if (cr < 110 && cg < 110 && cb < 110) dark++
+            }
         }
+        return if (red >= 25) 2 else if (dark >= 25) 1 else 0
+    }
+
+    private fun warn(msg: String) {
+        BotState.status = msg
+        if (!variantWarned) {
+            variantWarned = true
+            vibrate()
+        }
+    }
+
+    private fun pressBuy(nodes: List<AccessibilityNodeInfo>) {
+        val buy = find(nodes, "Beli Sekarang") ?: return
+        BotState.status = "Menekan Beli Sekarang"
+        click(buy)
+        lastClick = BotState.nowMs()
     }
 
     private fun doRefresh() {
