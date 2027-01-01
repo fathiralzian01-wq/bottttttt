@@ -168,36 +168,31 @@ class MainActivity : Activity() {
             }
         }
 
+        // Urutan bawaan: beli, warna, storage, Beli Sekarang (berhenti di checkout)
+        val urutanBawaan = "75.0,94.5,1500\n" +
+            "P,700,14.8,66.7,35.6,66.7,57.6,66.7,78.4,66.7,15.7,72.0\n" +
+            "P,700,10.2,81.6,28.0,81.6,45.7,81.6\n" +
+            "50.0,94.3,1500\n"
+
         val start = Button(this).apply {
-            text = "2. MULAI (arm bot)"
+            text = "2. MULAI WAR"
             setOnClickListener {
                 try {
-                    val parts = timeEt.text.toString().trim().split(":")
-                    val cal = Calendar.getInstance().apply {
-                        set(Calendar.HOUR_OF_DAY, parts[0].toInt())
-                        set(Calendar.MINUTE, parts[1].toInt())
-                        set(Calendar.SECOND, parts.getOrElse(2) { "0" }.toInt())
-                        set(Calendar.MILLISECOND, 0)
+                    val at = parseStart(timeEt.text.toString(), "0")
+                    if (!BotState.serviceRunning) {
+                        Toast.makeText(this@MainActivity, "Aktifkan Accessibility dulu", Toast.LENGTH_LONG).show()
+                    } else if (at <= BotState.nowMs()) {
+                        Toast.makeText(this@MainActivity, "Jam sudah lewat, isi jam yang akan datang", Toast.LENGTH_LONG).show()
+                    } else {
+                        if (seqEt.text.toString().isBlank()) seqEt.setText(urutanBawaan)
+                        BotState.refreshAt = 0L
+                        BotState.preloadAt = 0L
+                        armSeq(at - leadMs(leadEt.text.toString()), 1)
+                        val link = productLink()
+                        if (link.isNotEmpty()) openLink(link)
                     }
-                    val offset = offsetEt.text.toString().toIntOrNull() ?: 0
-                    BotState.startAt = cal.timeInMillis + offset * 1000L
-                    BotState.stopAt = BotState.startAt + 180_000L
-                    BotState.variants = variantGroups()
-                    BotState.armed = true
-                    BotState.status = "Siap, menunggu jam sale"
-                    val link = productLink()
-                    if (link.isNotEmpty()) openLink(link)
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Bot aktif. Buka halaman produk di Shopee lalu diamkan.",
-                        Toast.LENGTH_LONG
-                    ).show()
                 } catch (e: Exception) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Format jam salah. Contoh: 12:00:00",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this@MainActivity, "Isian salah (jam / urutan tap)", Toast.LENGTH_LONG).show()
                 }
             }
         }
