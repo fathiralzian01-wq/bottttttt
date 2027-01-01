@@ -462,6 +462,10 @@ class BotService : AccessibilityService() {
             BotState.status = "Gagal membaca screenshot"
             return
         }
+        handleBitmap(bmp, s, i)
+    }
+
+    private fun handleBitmap(bmp: Bitmap, s: TapStep, i: Int) {
         // belum muncul: cek lagi. Setelah 5 detik tetap dilanjutkan.
         if (!popupReady(bmp) && BotState.nowMs() - groupSince < 5000L) {
             bmp.recycle()
@@ -499,21 +503,31 @@ class BotService : AccessibilityService() {
                 chosen = pt
             }
         }
-        bmp.recycle()
-
-        if (!BotState.seqArmed || BotState.seqIndex != i) return
+        if (!BotState.seqArmed || BotState.seqIndex != i) {
+            bmp.recycle()
+            return
+        }
         val now = BotState.nowMs()
         val pick = chosen
         if (selected) {
             BotState.seqNext = now
             BotState.seqIndex = i + 1
             BotState.status = "Langkah ${i + 1}: varian sudah terpilih, lewati $info"
+            // grup berikutnya dicek pakai screenshot yang sama, tanpa menunggu
+            val next = BotState.seqSteps.getOrNull(i + 1)
+            if (next != null && next.group.isNotEmpty()) {
+                handleBitmap(bmp, next, i + 1)
+                return
+            }
+            bmp.recycle()
         } else if (pick != null) {
+            bmp.recycle()
             tapPct(pick.first, pick.second)
             BotState.seqNext = now + s.delayMs
             BotState.seqIndex = i + 1
             BotState.status = "Langkah ${i + 1}: pilih varian tersedia $info"
         } else {
+            bmp.recycle()
             BotState.seqArmed = false
             BotState.status = "Semua varian di grup habis / tidak terbaca $info"
             vibrate()
