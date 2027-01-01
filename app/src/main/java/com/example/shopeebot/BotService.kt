@@ -402,11 +402,28 @@ class BotService : AccessibilityService() {
     private var shotPending = false
     private var shotRetryAt = 0L
 
+    private var groupKey = -1L
+    private var groupSince = 0L
+
+    // Popup sudah penuh: tombol merah selebar layar dan bagian atas popup putih
+    private fun popupReady(bmp: Bitmap): Boolean {
+        fun px(x: Float, y: Float) = bmp.getPixel((x * bmp.width).toInt(), (y * bmp.height).toInt())
+        fun red(c: Int) = Color.red(c) > 170 && Color.green(c) < 80 && Color.blue(c) < 90
+        val top = px(0.50f, 0.41f)
+        val white = Color.red(top) > 245 && Color.green(top) > 245 && Color.blue(top) > 245
+        return white && red(px(0.05f, 0.943f)) && red(px(0.95f, 0.943f))
+    }
+
     private fun groupStep(s: TapStep, i: Int, now: Long) {
         if (Build.VERSION.SDK_INT < 30) {
             BotState.seqArmed = false
             BotState.status = "Pilih varian otomatis butuh Android 11 ke atas"
             return
+        }
+        val key = BotState.seqStartAt * 10 + i
+        if (groupKey != key) {
+            groupKey = key
+            groupSince = now
         }
         if (shotPending || now < shotRetryAt) return
         shotPending = true
@@ -427,7 +444,7 @@ class BotService : AccessibilityService() {
 
                 override fun onFailure(errorCode: Int) {
                     shotPending = false
-                    shotRetryAt = BotState.nowMs() + 500
+                    shotRetryAt = BotState.nowMs() + 100
                     BotState.status = "Screenshot gagal (kode $errorCode), mencoba lagi"
                 }
             }
@@ -443,6 +460,11 @@ class BotService : AccessibilityService() {
         if (bmp == null) {
             shotRetryAt = BotState.nowMs() + 500
             BotState.status = "Gagal membaca screenshot"
+            return
+        }
+        // belum muncul: cek lagi. Setelah 5 detik tetap dilanjutkan.
+        if (!popupReady(bmp) && BotState.nowMs() - groupSince < 5000L) {
+            bmp.recycle()
             return
         }
         val w = bmp.width
@@ -483,7 +505,7 @@ class BotService : AccessibilityService() {
         val now = BotState.nowMs()
         val pick = chosen
         if (selected) {
-            BotState.seqNext = now + s.delayMs
+            BotState.seqNext = now
             BotState.seqIndex = i + 1
             BotState.status = "Langkah ${i + 1}: varian sudah terpilih, lewati $info"
         } else if (pick != null) {
