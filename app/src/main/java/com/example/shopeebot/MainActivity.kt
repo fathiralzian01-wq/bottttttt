@@ -185,7 +185,12 @@ class MainActivity : Activity() {
                         Toast.makeText(this@MainActivity, "Jam sudah lewat, isi jam yang akan datang", Toast.LENGTH_LONG).show()
                     } else {
                         if (seqEt.text.toString().isBlank()) seqEt.setText(urutanBawaan)
-                        BotState.refreshAt = 0L
+                        setRefresh(
+                            at,
+                            refreshSecEt.text.toString(),
+                            refreshMethodEt.text.toString(),
+                            productLink()
+                        )
                         BotState.preloadAt = 0L
                         armSeq(at - leadMs(leadEt.text.toString()), 1)
                         val link = productLink()
